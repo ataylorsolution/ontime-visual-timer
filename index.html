@@ -1,0 +1,219 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Visual timer</title>
+    <style>
+      :root {
+        --bg: #101010;
+        --text: #f5f5f5;
+        --muted: #8a8a8a;
+        --face: #2a2a2a;
+        --default: #e53935;
+        --warning: #ffa528;
+        --danger: #ff7300;
+        --overtime: #fa5656;
+      }
+
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: var(--bg);
+        color: var(--text);
+        font-family: 'Inter', 'Segoe UI', 'Helvetica Neue', Arial, sans-serif;
+        overflow: hidden;
+      }
+
+      main {
+        height: 100%;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 3vmin;
+        padding: 3vmin;
+        box-sizing: border-box;
+      }
+
+      #title {
+        font-size: 6vmin;
+        font-weight: 600;
+        text-align: center;
+        margin: 0;
+        max-width: 90vw;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+
+      svg {
+        flex: 1;
+        min-height: 0;
+        width: 100%;
+      }
+
+      #face {
+        fill: var(--face);
+      }
+
+      #wedge,
+      #full {
+        fill: var(--fill, var(--default));
+        transition: fill 0.5s;
+      }
+
+      #time {
+        font-size: 10vmin;
+        font-variant-numeric: tabular-nums;
+        font-weight: 600;
+      }
+
+      .overtime #time {
+        color: var(--overtime);
+      }
+
+      .idle #time,
+      .paused #time {
+        color: var(--muted);
+      }
+
+      .hidden {
+        display: none;
+      }
+    </style>
+  </head>
+
+  <body>
+    <main id="root" class="idle">
+      <h1 id="title"></h1>
+      <svg viewBox="-110 -110 220 220" aria-hidden="true">
+        <circle id="face" r="100" />
+        <circle id="full" r="100" class="hidden" />
+        <path id="wedge" d="" />
+      </svg>
+      <div id="time">--:--</div>
+    </main>
+
+    <script>
+      // URL options, eg: ?hideTitle=true&hideTime=true&color=00aaff&bg=000000
+      const params = new URLSearchParams(window.location.search);
+      const root = document.getElementById('root');
+      const titleEl = document.getElementById('title');
+      const timeEl = document.getElementById('time');
+      const wedgeEl = document.getElementById('wedge');
+      const fullEl = document.getElementById('full');
+
+      if (params.get('hideTitle') === 'true') titleEl.classList.add('hidden');
+      if (params.get('hideTime') === 'true') timeEl.classList.add('hidden');
+      setColourVar('--default', params.get('color'));
+      setColourVar('--bg', params.get('bg'));
+      setColourVar('--face', params.get('face'));
+
+      function setColourVar(name, hex) {
+        if (hex && /^[0-9a-f]{3,8}$/i.test(hex)) {
+          document.documentElement.style.setProperty(name, `#${hex}`);
+        }
+      }
+
+      /** latest timer state, and when we received it so we can animate between updates */
+      let timer = null;
+      let receivedAt = 0;
+
+      const isSecure = window.location.protocol === 'https:';
+      const socketUrl = `${isSecure ? 'wss' : 'ws'}://${window.location.host}${getStageHash()}/ws`;
+      const reconnectInterval = 1000;
+
+      connectSocket();
+      requestAnimationFrame(render);
+
+      function connectSocket() {
+        const websocket = new WebSocket(socketUrl);
+
+        websocket.onclose = () => {
+          setTimeout(connectSocket, reconnectInterval);
+        };
+
+        websocket.onmessage = (event) => {
+          const { tag, payload } = JSON.parse(event.data);
+          if (tag !== 'runtime-data') return;
+
+          if ('timer' in payload) {
+            timer = payload.timer;
+            receivedAt = performance.now();
+          }
+          if ('eventNow' in payload) {
+            titleEl.textContent = payload.eventNow?.title ?? '';
+          }
+        };
+      }
+
+      function render() {
+        requestAnimationFrame(render);
+
+        if (!timer || timer.current == null || timer.playback === 'stop') {
+          root.className = 'idle';
+          drawFraction(0);
+          timeEl.textContent = '--:--';
+          return;
+        }
+
+        const isRunning = timer.playback === 'play' || timer.playback === 'roll';
+        const current = isRunning ? timer.current - (performance.now() - receivedAt) : timer.current;
+
+        // measure against the scheduled duration, growing it if added time pushes past it
+        const total = Math.max(timer.duration ?? 0, timer.current);
+        const fraction = total > 0 ? Math.min(Math.max(current / total, 0), 1) : 0;
+
+        root.className = current < 0 ? 'overtime' : isRunning ? '' : 'paused';
+        root.style.setProperty('--fill', phaseColour(timer.phase));
+        drawFraction(fraction);
+        timeEl.textContent = formatTimer(current);
+      }
+
+      function phaseColour(phase) {
+        if (phase === 'warning' || phase === 'danger' || phase === 'overtime') {
+          return `var(--${phase})`;
+        }
+        return 'var(--default)';
+      }
+
+      /** draws a wedge from 12 o'clock, clockwise, covering the remaining fraction */
+      function drawFraction(fraction) {
+        const isFull = fraction >= 0.9995;
+        fullEl.classList.toggle('hidden', !isFull);
+        if (isFull || fraction <= 0) {
+          wedgeEl.setAttribute('d', '');
+          return;
+        }
+        const radius = 100;
+        const angle = fraction * 2 * Math.PI;
+        const x = radius * Math.sin(angle);
+        const y = -radius * Math.cos(angle);
+        const largeArc = fraction > 0.5 ? 1 : 0;
+        wedgeEl.setAttribute('d', `M 0 0 L 0 ${-radius} A ${radius} ${radius} 0 ${largeArc} 1 ${x} ${y} Z`);
+      }
+
+      function formatTimer(millis) {
+        const isNegative = millis < 0;
+        // round up while counting down so the display reaches 0 when the disc empties
+        const totalSeconds = isNegative ? Math.floor(-millis / 1000) : Math.ceil(millis / 1000);
+        const hours = Math.floor(totalSeconds / 3600);
+        const minutes = Math.floor((totalSeconds % 3600) / 60);
+        const seconds = totalSeconds % 60;
+        const pad = (value) => value.toString().padStart(2, '0');
+        const clock = hours > 0 ? `${hours}:${pad(minutes)}:${pad(seconds)}` : `${pad(minutes)}:${pad(seconds)}`;
+        return `${isNegative ? '-' : ''}${clock}`;
+      }
+
+      // keeps the same behaviour as the Ontime template when hosted on getontime.no
+      function getStageHash() {
+        const href = window.location.href;
+        if (!href.includes('getontime.no')) return '';
+        const stageHash = href.split('/').at(3);
+        return stageHash ? `/${stageHash}` : '';
+      }
+    </script>
+  </body>
+</html>
