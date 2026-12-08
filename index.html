@@ -41,6 +41,9 @@
         font-size: 6vmin;
         font-weight: 600;
         text-align: center;
+        /* reserve the line before the title arrives so the disc never resizes, Safari leaves stale pixels when it does */
+        line-height: 1.2;
+        min-height: 1.2em;
         margin: 0;
         max-width: 90vw;
         white-space: nowrap;
