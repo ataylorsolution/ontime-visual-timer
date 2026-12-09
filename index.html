@@ -123,6 +123,10 @@
       /** latest timer state, and when we received it so we can animate between updates */
       let timer = null;
       let receivedAt = 0;
+      /** in roll mode, the length of the gap before the next event, so the disc can shrink across it */
+      let gapTotal = 0;
+      let titleNow = '';
+      let titleNext = '';
 
       const isSecure = window.location.protocol === 'https:';
       const socketUrl = `${isSecure ? 'wss' : 'ws'}://${window.location.host}${getStageHash()}/ws`;
@@ -145,28 +149,49 @@
           if ('timer' in payload) {
             timer = payload.timer;
             receivedAt = performance.now();
+            gapTotal = isWaitingToRoll(timer) ? Math.max(gapTotal, timer.secondaryTimer) : 0;
           }
           if ('eventNow' in payload) {
-            titleEl.textContent = payload.eventNow?.title ?? '';
+            titleNow = payload.eventNow?.title ?? '';
           }
+          if ('eventNext' in payload) {
+            titleNext = payload.eventNext?.title ?? '';
+          }
+          updateTitle();
         };
+      }
+
+      function updateTitle() {
+        if (timer && isWaitingToRoll(timer)) {
+          titleEl.textContent = titleNext || titleNow ? `Up next: ${titleNext || titleNow}` : '';
+          return;
+        }
+        titleEl.textContent = titleNow;
+      }
+
+      /** in roll mode, between events, Ontime counts down to the next start in secondaryTimer */
+      function isWaitingToRoll(state) {
+        return state.phase === 'pending' && state.secondaryTimer != null;
       }
 
       function render() {
         requestAnimationFrame(render);
 
-        if (!timer || timer.current == null || timer.playback === 'stop') {
+        const isWaiting = timer != null && isWaitingToRoll(timer);
+        if (!timer || timer.playback === 'stop' || (timer.current == null && !isWaiting)) {
           root.className = 'idle';
           drawFraction(0);
           timeEl.textContent = '--:--';
           return;
         }
 
+        // while waiting, timer.current holds the next event's duration and does not move
+        const remaining = isWaiting ? timer.secondaryTimer : timer.current;
         const isRunning = timer.playback === 'play' || timer.playback === 'roll';
-        const current = isRunning ? timer.current - (performance.now() - receivedAt) : timer.current;
+        const current = isRunning ? remaining - (performance.now() - receivedAt) : remaining;
 
         // measure against the scheduled duration, growing it if added time pushes past it
-        const total = Math.max(timer.duration ?? 0, timer.current);
+        const total = isWaiting ? gapTotal : Math.max(timer.duration ?? 0, timer.current);
         const fraction = total > 0 ? Math.min(Math.max(current / total, 0), 1) : 0;
 
         root.className = current < 0 ? 'overtime' : isRunning ? '' : 'paused';
